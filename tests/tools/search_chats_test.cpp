@@ -3,6 +3,7 @@
 //
 
 #include "tools/search_chats.h"
+#include "llmui/telegram.h"
 #include "../common.h"
 #include "AUI/Thread/AAsyncHolder.h"
 #include "AUI/Thread/AEventLoop.h"
@@ -216,4 +217,56 @@ TEST(SearchChatsTest, RejectedUsernamePreservesTitleMatch) {
     auto tool = tools::searchChats(telegram);
     OpenAITools tools{};
     EXPECT_TRUE(util::await_synchronously(tool.handler({tools, AJson::Object{{"query", "abc"}}, {}})).contains("My channel"));
+}
+
+TEST(SearchChatsTest, PreviewSurvivesMessageRemovalDuringSenderLookup) {
+    using namespace td::td_api;
+    TelegramMock telegram;
+    auto current = make_object<chat>();
+    current->id_ = config().papikChatId;
+    current->type_ = make_object<chatTypePrivate>();
+    current->last_message_ = make_object<message>();
+    current->last_message_->sender_id_ = make_object<messageSenderUser>(42);
+    auto body = make_object<messageText>();
+    body->text_ = make_object<formattedText>();
+    body->text_->text_ = "Original";
+    current->last_message_->content_ = std::move(body);
+    EXPECT_CALL(telegram, sendQuery(testing::_)).WillOnce([&](auto request) -> AFuture<ITelegramClient::Object> {
+        EXPECT_EQ(request->get_id(), getUser::ID);
+        current->last_message_ = nullptr;
+        auto sender = make_object<user>();
+        sender->first_name_ = "Alex";
+        co_return sender;
+    });
+    AString result;
+    AEventLoop loop;
+    IEventLoop::Handle handle(&loop);
+    auto done = llmui::formatChatSingle(telegram, result, *current);
+    while (!done.hasResult()) loop.iteration();
+    EXPECT_TRUE(result.contains("Alex"));
+    EXPECT_TRUE(result.contains("Original"));
+}
+
+TEST(OpenAITools, ReplacingChatToolsKeepsRunningHandlerAlive) {
+    std::weak_ptr<int> observed;
+    OpenAITools actions{};
+    {
+        auto owner = std::make_shared<int>(42);
+        observed = owner;
+        actions.insert({
+            .name = "open_chat_by_id",
+            .handler = [owner, &observed](OpenAITools::Ctx ctx) -> AFuture<AString> {
+                auto lifetime = observed;
+                ctx.tools = OpenAITools{};
+                co_return lifetime.expired() ? "expired" : "alive";
+            },
+        });
+    }
+    AVector<IOpenAIChat::Message::ToolCall> calls = {{
+        .id = "open", .function = {.name = "open_chat_by_id", .arguments = "{}"},
+    }};
+    auto results = util::await_synchronously(actions.handleToolCalls(calls));
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results.front().content, "alive");
+    EXPECT_TRUE(observed.expired());
 }

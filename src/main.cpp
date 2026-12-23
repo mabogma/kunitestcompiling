@@ -570,7 +570,8 @@ private:
         _<td::td_api::chat> chat;
 
         ~CurrentlyOpenedChat() {
-            app.mTelegram->sendQuery(ITelegramClient::toPtr(td::td_api::sendChatAction(chat->id_, {}, {}, nullptr)));
+            app.mTelegram->sendQuery(ITelegramClient::toPtr(td::td_api::sendChatAction(
+                chat->id_, {}, {}, td::td_api::make_object<td::td_api::chatActionCancel>())));
             app.mTelegram->sendQuery(ITelegramClient::toPtr(td::td_api::closeChat(chat->id_)));
         }
     };

@@ -76,7 +76,9 @@ AFuture<IOpenAIChat::Session> OpenAITools::handleToolCalls(const AVector<IOpenAI
                             point.emplace(metricsBreadCumbs, "function", toolCall.function.name);
                         }
                         auto trimmedArgs = toolCall.function.arguments.trim();
-                        auto handlerResult = co_await c->second.handler({
+                        // Opening another chat can replace mHandlers before this call resumes.
+                        auto handler = c->second.handler;
+                        auto handlerResult = co_await handler({
                             .tools = *this,
                             .args = trimmedArgs.empty() ? AJson::Object{} : AJson::fromString(trimmedArgs),
                             .allToolCalls = toolCalls,

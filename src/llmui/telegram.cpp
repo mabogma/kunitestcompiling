@@ -87,20 +87,21 @@ llmui::formatChatSingle(ITelegramClient& telegram, AString& result, td::td_api::
         }
     }();
     AString preview;
-    if (chat.last_message_) {
+    AString lastMessageAgo;
+    if (chat.last_message_ && chat.last_message_->sender_id_ && chat.last_message_->content_) {
+        // TDLib may replace or clear the last message while the sender lookup is pending.
+        auto text = extractMessageTypeAndText(*chat.last_message_);
+        const auto date = chat.last_message_->date_;
         preview = co_await extractSenderName(telegram, *chat.last_message_->sender_id_);
         preview += ": ";
-        preview += extractMessageTypeAndText(*chat.last_message_);
+        preview += text;
         preview.replaceAll("\n", " ");
 
         if (preview.utf8().length() > 80) {
             preview = preview.utf8().substr(0, 30).str + "..." + preview.utf8().substr(preview.utf8().length() - 30).str;
         }
-    }
-    AString lastMessageAgo;
-    if (chat.last_message_) {
         auto tp = std::chrono::time_point<std::chrono::system_clock, std::chrono::seconds>(
-            std::chrono::seconds(chat.last_message_->date_));
+            std::chrono::seconds(date));
         lastMessageAgo = util::timeAgo(tp);
     }
 

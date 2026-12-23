@@ -317,7 +317,7 @@ void TelegramClientImpl::commonHandler(td::tl::unique_ptr<td::td_api::Object> ob
           },
           [this](td::td_api::updateChatReplyMarkup& u) {
               if (auto dst = mChatCache.contains(u.chat_id_)) {
-                  dst->second->tg.reply_markup_message_id_ = u.reply_markup_message_->id_;
+                  dst->second->tg.reply_markup_message_id_ = u.reply_markup_message_ ? u.reply_markup_message_->id_ : 0;
               }
           },
           [this](td::td_api::updateMessageSendSucceeded& u) {
