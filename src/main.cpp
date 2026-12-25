@@ -287,7 +287,7 @@ private:
         auto chats = co_await getChats();
         chats |= ranges::actions::reverse;   // older first, newest last
         for (auto& chat : chats) {
-            if (chat->unread_count_ == 0) {
+            if (chat->unread_count_ == 0 || !chat->last_message_) {
                 continue;
             }
             // make up a updateNewMessage event and pass it to handleTelegramEvent. the latter will format a
@@ -323,6 +323,9 @@ private:
     }
 
     AFuture<> handleTelegramEvent(AArc<const td::td_api::updateNewMessage> u) {
+        if (!u->message_ || !u->message_->sender_id_ || !u->message_->content_) {
+            co_return;
+        }
         int64_t userId = 0;
         if (auto user = ITelegramClient::tryCastTo<const td::td_api::messageSenderUser>(*u->message_->sender_id_)) {
             userId = user->user_id_;
@@ -447,7 +450,7 @@ private:
         sLastEditedEvent[key] = nowSteady;
 
         auto msg = co_await mTelegram->getMessage(chatId, messageId);
-        if (!msg) {
+        if (!msg || !msg->sender_id_ || !msg->content_) {
             co_return;
         }
 
@@ -484,6 +487,10 @@ private:
         }
 
         auto notification = "<notification chat_id=\"{}\">\n"_format(chat->id_);
+        // A content update can arrive while the chat and permissions are loading.
+        if (!msg->content_) {
+            co_return;
+        }
         const auto msgText = llmui::extractMessageTypeAndText(const_cast<td::td_api::message&>(*msg));
 
         AString oldText;
