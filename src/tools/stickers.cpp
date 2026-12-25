@@ -16,9 +16,15 @@
 
 static constexpr auto LOG_TAG = "tools::stickers";
 
-AMap<int64_t, td::td_api::object_ptr<td::td_api::sticker>>& tools::stickers::knownStickers() {
-    static AMap<int64_t, td::td_api::object_ptr<td::td_api::sticker>> result;
+static AMap<int64_t, std::string>& knownStickers() {
+    static AMap<int64_t, std::string> result;
     return result;
+}
+
+void tools::stickers::rememberSticker(const td::td_api::sticker& sticker) {
+    if (sticker.sticker_ && sticker.sticker_->remote_ && !sticker.sticker_->remote_->id_.empty()) {
+        knownStickers()[sticker.id_] = sticker.sticker_->remote_->id_;
+    }
 }
 
 static AFuture<AVector<td::td_api::object_ptr<td::td_api::sticker>>> getSavedStickers(ITelegramClient& telegram) {
@@ -33,15 +39,14 @@ static AFuture<AVector<td::td_api::object_ptr<td::td_api::sticker>>> getSavedSti
 
 AFuture<AString> llmui::listFavoriteStickers(ITelegramClient& telegram, IOpenAIChat& openAI) {
     AString out;
-    for (auto& stickerPtr : co_await getSavedStickers(telegram)) {
-        // register the sticker in knownStickers() so that #sticker_save can resolve this sticker_id later;
-        // previously only chat history rendering filled knownStickers(), so #sticker_save always failed with
-        // "no such element" for stickers listed by #sticker_list.
-        auto& known = tools::stickers::knownStickers()[stickerPtr->id_];
-        if (!known) {
-            known = std::move(stickerPtr);
+    auto saved = co_await getSavedStickers(telegram);
+    for (auto& stickerPtr : saved) {
+        if (!stickerPtr || !stickerPtr->sticker_) {
+            continue;
         }
-        auto& sticker = *known; // non-const: fetchMedia takes object_ptr<file>& and reassigns it while downloading
+        // Keep the file owned by this coroutine while downloading and describing it.
+        auto& sticker = *stickerPtr;
+        tools::stickers::rememberSticker(sticker);
         llmui::checkForMaliciousPayloads(sticker.emoji_);
         const auto xmlTag =
             "sticker sticker_id=\"{}\" emoji=\"{}\""_format(sticker.id_, sticker.emoji_);
@@ -83,18 +88,13 @@ OpenAITools::Tool tools::stickers::save(_<ITelegramClient> telegram) {
             // stack trace in the log instead of a recoverable tool error for the LLM.
             auto& known = knownStickers();
             auto it = known.find(stickerId);
-            if (it == known.end() || !it->second) {
+            if (it == known.end()) {
                 co_return "Error: unknown sticker_id \"{}\". sticker_id values come from sticker_id=\"...\" "
                           "attributes in the chat history (requires capabilities.use_stickers) or from "
                           "#sticker_list output; re-read them and call #sticker_save again with a valid "
                           "sticker_id."_format(stickerId);
             }
-            auto& sticker = *it->second;
-            if (!sticker.sticker_ || !sticker.sticker_->remote_) {
-                co_return "Error: sticker \"{}\" has no remote file id"_format(stickerId);
-            }
-            // extract before co_await: knownStickers() may be mutated by other coroutines meanwhile.
-            const auto remoteFileId = sticker.sticker_->remote_->id_;
+            const auto remoteFileId = it->second;
 
             // save sticker to tg.
             // this allows the account holder to manage/add/remove/list stickers that Kuni has saved.
@@ -126,7 +126,8 @@ OpenAITools::Tool tools::stickers::send(_<ITelegramClient> telegram, _<td::td_ap
         },
         .handler = [telegram = std::move(telegram), chat = std::move(chat)](OpenAITools::Ctx ctx) -> AFuture<AString> {
             const auto stickerId = util::jsonAsLongInt(ctx.args["sticker_id"]).valueOrException("sticker_id integer required");
-            const auto replyTo = util::jsonAsLongInt(ctx.args["reply_to_message_id"]).valueOr(0);
+            const auto replyTo = ctx.args.contains("reply_to_message_id")
+                ? util::jsonAsLongInt(ctx.args["reply_to_message_id"]).valueOr(0) : 0;
             if (stickerId == 0) {
                 co_return "Error: sticker_id can't be 0";
             }
@@ -139,12 +140,15 @@ OpenAITools::Tool tools::stickers::send(_<ITelegramClient> telegram, _<td::td_ap
 
             auto favoriteStickers = co_await getSavedStickers(*telegram);
             auto stickerIt = ranges::find_if(favoriteStickers, [&](const td::td_api::object_ptr<td::td_api::sticker>& sticker) {
-                return sticker->id_ == stickerId;
+                  return sticker && sticker->id_ == stickerId;
             });
             if (stickerIt == favoriteStickers.end()) {
                 co_return "Error: was not saved; you should have used #sticker_save beforehand";
             }
             td::td_api::sticker& sticker = **stickerIt;
+            if (!sticker.sticker_ || !sticker.sticker_->remote_ || sticker.sticker_->remote_->id_.empty()) {
+                co_return "Error: sticker has no remote file id";
+            }
 
             co_await telegram->sendQueryWithResult([&] {
                 auto msg = td::td_api::make_object<td::td_api::sendMessage>();

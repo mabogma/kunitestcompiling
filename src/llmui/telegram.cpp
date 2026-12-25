@@ -493,6 +493,10 @@ AFuture<AString> llmui::formatChatHistoryMessage(
 
         if (msg.content_->get_id() == td::td_api::messageSticker::ID) {
             auto& sticker = static_cast<td::td_api::messageSticker&>(*msg.content_);
+            if (!sticker.sticker_) {
+                co_return result + "[sticker unavailable]\n</{}>\n"_format(formattedXmlTag);
+            }
+            tools::stickers::rememberSticker(*sticker.sticker_);
             AString xmlTag = "sticker";
             if (!sticker.sticker_->emoji_.empty()) {
                 checkForMaliciousPayloads(sticker.sticker_->emoji_);
@@ -505,8 +509,6 @@ AFuture<AString> llmui::formatChatHistoryMessage(
                 result += co_await llmui::image(
                     temporaryContext, openAI, co_await fetchMedia(telegram, sticker.sticker_->sticker_), xmlTag);
             }
-            const auto id = sticker.sticker_->id_;
-            tools::stickers::knownStickers()[id] = std::move(sticker.sticker_);
         }
 
         if (msg.content_->get_id() == td::td_api::messageGift::ID) {

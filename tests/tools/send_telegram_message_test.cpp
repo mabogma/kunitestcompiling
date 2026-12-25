@@ -3,6 +3,8 @@
 //
 
 #include "tools/send_telegram_message.h"
+#include "tools/stickers.h"
+#include "llmui/telegram.h"
 #include "prompts.h"
 #include "../common.h"
 #include "AUI/Thread/AAsyncHolder.h"
@@ -92,6 +94,46 @@ static AFuture<ITelegramClient::Object> dispatchSendQuery(td::td_api::object_ptr
 // ===========================================================================
 // sendTelegramMessage – Success: sends a simple text message
 // ===========================================================================
+TEST(StickerLifetime, FormattingTheSameMessageTwiceKeepsItsSticker) {
+    using namespace td::td_api;
+    TelegramMock telegram;
+    OpenAIMock model;
+    auto chat = makeChat("Test");
+    auto msg = makeMessage(1, 123456, "");
+    auto body = make_object<messageSticker>();
+    body->sticker_ = make_object<sticker>();
+    body->sticker_->id_ = 5310112666432352526LL;
+    auto& original = *body;
+    msg->content_ = std::move(body);
+    for (int i = 0; i < 2; ++i) {
+        auto text = util::await_synchronously(llmui::formatChatHistoryMessage(telegram, *msg, *chat, model, {}));
+        EXPECT_TRUE(text.contains("[sticker]"));
+        ASSERT_TRUE(original.sticker_ != nullptr);
+    }
+}
+
+TEST(StickerLifetime, MissingRemoteFileIsRecoverable) {
+    using namespace td::td_api;
+    auto telegram = _new<TelegramMock>();
+    EXPECT_CALL(*telegram, sendQuery(testing::_)).Times(2)
+        .WillRepeatedly([](auto) -> AFuture<ITelegramClient::Object> {
+            auto saved = make_object<stickers>();
+            auto item = make_object<sticker>();
+            item->id_ = 5310112666432352526LL;
+            item->sticker_ = make_object<file>();
+            saved->stickers_.push_back(std::move(item));
+            co_return saved;
+        });
+    auto tool = tools::stickers::send(telegram, makeChat("Test"));
+    OpenAITools actions{};
+    auto result = util::await_synchronously(tool.handler({
+        .tools = actions,
+        .args = AJson::fromString(R"({"sticker_id":5310112666432352526})"),
+        .allToolCalls = {},
+    }));
+    EXPECT_TRUE(result.contains("no remote file id")) << result;
+}
+
 TEST(SendTelegramMessageTest, SuccessSimpleText) {
     auto telegram = _new<TelegramMock>();
     auto openAI = _new<OpenAIMock>();

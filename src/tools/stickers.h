@@ -7,7 +7,7 @@ AFuture<AString> listFavoriteStickers(ITelegramClient& telegram, IOpenAIChat& op
 }
 
 namespace tools::stickers {
-AMap<int64_t, td::td_api::object_ptr<td::td_api::sticker>>& knownStickers();
+void rememberSticker(const td::td_api::sticker& sticker);
 
 OpenAITools::Tool list(_<ITelegramClient> telegram, _<IOpenAIChat> openAI);
 OpenAITools::Tool save(_<ITelegramClient> telegram);
