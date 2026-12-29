@@ -217,7 +217,7 @@ OpenAITools::Tool tools::sendTelegramMessage(
             // After the introduction of reply_to_message_id, Kuni started to confuse between chats. Opening
             // a chat, it tries to reply to a message from another chat by specifying reply_to_message_id.
             if (replyTo != 0) {
-                if (!ranges::contains(messages, replyTo, [](const auto& m) { return m->id_; })) {
+                if (!ranges::contains(messages, replyTo, [](const auto& m) { return m ? m->id_ : 0; })) {
                     // I'm not exactly sure how we should handle this.
                     // first, if LLM is confused between chats, this means a high privacy violation
                     // risk.
@@ -242,21 +242,25 @@ OpenAITools::Tool tools::sendTelegramMessage(
                     double avgSimilarity = 0.0;
 
                     static double giveAHeadStart = 0.0;
-                    size_t countOfKunisMessages = 0;
+                    AVector<AString> history;
                     for (auto& i : *messages) {
-                        if (i->sender_id_->get_id() != td::td_api::messageSenderUser::ID) {
+                        if (!i || !i->content_ || !i->sender_id_ ||
+                            i->sender_id_->get_id() != td::td_api::messageSenderUser::ID) {
                             continue;
                         }
                         if (static_cast<const td::td_api::messageSenderUser&>(*i->sender_id_).user_id_ != telegram->myId()) {
                             continue;
                         }
-                        ++countOfKunisMessages;
-                        auto text = llmui::extractMessageTypeAndText(*i);
-                        auto& embedding = embeddings[text];
-                        if (embedding.size() != target.size()) {
-                            embedding = co_await openAI->embedding({ .config = config().embedding }, text);
+                        history << llmui::extractMessageTypeAndText(*i);
+                    }
+                    for (const auto& text : history) {
+                        // Another send can clear the cache while the embedding request is pending.
+                        // Do not retain a map reference or a Telegram iterator across suspension.
+                        if (!embeddings.contains(text) || embeddings[text].size() != target.size()) {
+                            auto computed = co_await openAI->embedding({ .config = config().embedding }, text);
+                            embeddings[text] = std::move(computed);
                         }
-                        const auto similiarity = util::cosine_similarity(target, embedding);
+                        const auto similiarity = util::cosine_similarity(target, embeddings[text]);
                         avgSimilarity += similiarity;
                         maxSimilarity = std::max(maxSimilarity, similiarity);
                         if (similiarity > config().antiRepeatTriggerMax + giveAHeadStart) {
@@ -281,7 +285,9 @@ OpenAITools::Tool tools::sendTelegramMessage(
                             throw AException(prompts().antiRepeatPrompt);
                         }
                     }
-                    avgSimilarity /= countOfKunisMessages;
+                    if (!history.empty()) {
+                        avgSimilarity /= history.size();
+                    }
                     if (avgSimilarity > config().antiRepeatTriggerAvg + giveAHeadStart) {
                         giveAHeadStart += 0.07; // relax repeating after itself check
                         // LLM figured out threshold of REPEAT_YOURSELF_TRIGGER_MAX and indeed it generates

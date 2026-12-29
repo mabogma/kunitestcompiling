@@ -10,6 +10,7 @@
 #include "AUI/Thread/AAsyncHolder.h"
 #include "AUI/Thread/AEventLoop.h"
 #include "util/await_synchronously.h"
+#include "util/linux_crash.h"
 
 #include "../OpenAIMock.h"
 #include <gmock/gmock.h>
@@ -154,6 +155,41 @@ TEST(StickerLifetime, MissingRemoteFileIsRecoverable) {
         .allToolCalls = {},
     }));
     EXPECT_TRUE(result.contains("no remote file id")) << result;
+}
+
+#if defined(__linux__) && defined(__x86_64__) && GTEST_HAS_DEATH_TEST
+TEST(CrashReporterDeathTest, ReportsFirstSignalWithoutRunningShutdownHandlers) {
+    EXPECT_EXIT({
+        if (!util::installCrashReporter()) _exit(1);
+        raise(SIGSEGV);
+        _exit(2);
+    }, testing::ExitedWithCode(128 + SIGSEGV), "kuni SIGSEGV pc=0x[0-9a-f]+ offset=0x[0-9a-f]+ fault=0x[0-9a-f]+");
+}
+#endif
+
+TEST(SendTelegramMessageTest, HistoryCanChangeDuringEmbedding) {
+    auto telegram = _new<TelegramMock>();
+    auto model = _new<OpenAIMock>();
+    auto messages = makeMessages();
+    messages->push_back(td::td_api::make_object<td::td_api::message>());
+    messages->push_back(makeMessage(2, 123456, "Pending history embedding"));
+    EXPECT_CALL(*telegram, sendQuery(testing::_)).WillRepeatedly(testing::Invoke(dispatchSendQuery));
+    AFuture<std::valarray<double>> pending;
+    EXPECT_CALL(*model, embedding(testing::_, testing::_))
+        .WillOnce(testing::Return(AFuture(std::valarray<double>{1., 0.})))
+        .WillOnce(testing::Return(pending));
+    auto tool = tools::sendTelegramMessage(telegram, model, makeChat("Test"), messages);
+    OpenAITools actions{};
+    auto result = tool.handler({
+        .tools = actions,
+        .args = AJson::Object{{"text", "Fresh response"}},
+        .allToolCalls = {},
+    });
+    ASSERT_FALSE(result.hasResult());
+    messages->clear();
+    messages->shrink_to_fit();
+    pending.supplyValue(std::valarray<double>{0., 1.});
+    EXPECT_TRUE(util::await_synchronously(result).contains("sent successfully"));
 }
 
 TEST(SendTelegramMessageTest, SuccessSimpleText) {

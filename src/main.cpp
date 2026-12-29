@@ -1,4 +1,5 @@
 #include <random>
+#include "util/linux_crash.h"
 #include <range/v3/action/insert.hpp>
 #include <range/v3/algorithm/any_of.hpp>
 #include <range/v3/algorithm/max_element.hpp>
@@ -615,9 +616,15 @@ public:
                 if (response->messages_.empty()) {
                     break;
                 }
+                if (!response->messages_.back() || response->messages_.back()->id_ == fromMessage) {
+                    throw AException("Invalid Telegram history cursor");
+                }
                 fromMessage = response->messages_.back()->id_;
                 size_t length = 0;
                 for (auto& msg : response->messages_) {
+                    if (!msg || !msg->sender_id_ || !msg->content_) {
+                        continue;
+                    }
 #if AUI_DEBUG
                     AUI_ASSERT(!ranges::any_of(messages, [&](const auto& m) { return m->id_ == msg->id_; }));
 #endif
@@ -887,6 +894,11 @@ Do NOT forward ads, sponsored posts, or low-value content.
 }   // namespace
 
 AUI_ENTRY {
+#if defined(__linux__) && defined(__x86_64__) && !defined(__SANITIZE_ADDRESS__)
+    if (!util::installCrashReporter()) {
+        ALogger::warn(LOG_TAG) << "Could not install SIGSEGV reporter";
+    }
+#endif
     config();   // load config
     if (args.contains("--debug")) {
         ALogger::info(LOG_TAG) << "--debug mode enabled; service is not running";
