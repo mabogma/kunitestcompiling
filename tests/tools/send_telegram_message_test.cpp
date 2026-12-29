@@ -112,6 +112,28 @@ TEST(StickerLifetime, FormattingTheSameMessageTwiceKeepsItsSticker) {
     }
 }
 
+TEST(TelegramMediaLifetime, DownloadDoesNotOverwriteReplacement) {
+    using namespace td::td_api;
+    TelegramMock telegram;
+    AFuture<ITelegramClient::Object> pending;
+    EXPECT_CALL(telegram, sendQuery(testing::_)).WillOnce(testing::Return(pending));
+    auto slot = make_object<file>();
+    slot->id_ = 1;
+    auto path = llmui::fetchMedia(telegram, slot);
+    ASSERT_FALSE(path.hasResult());
+    slot = make_object<file>();
+    slot->id_ = 2;
+    auto downloaded = make_object<file>();
+    downloaded->id_ = 1;
+    downloaded->local_ = make_object<localFile>();
+    downloaded->local_->is_downloading_completed_ = true;
+    downloaded->local_->path_ = "/tmp/original.webp";
+    pending.supplyValue(std::move(downloaded));
+    EXPECT_EQ(util::await_synchronously(path), APath("/tmp/original.webp"));
+    ASSERT_TRUE(slot != nullptr);
+    EXPECT_EQ(slot->id_, 2);
+}
+
 TEST(StickerLifetime, MissingRemoteFileIsRecoverable) {
     using namespace td::td_api;
     auto telegram = _new<TelegramMock>();

@@ -57,14 +57,23 @@ AFuture<AString> llmui::extractSenderName(ITelegramClient& telegram, td::td_api:
     return extractSenderName(telegram, senderId);
 }
 
-AFuture<APath> llmui::fetchMedia(ITelegramClient& telegram, td::td_api::object_ptr<td::td_api::file>& file) {
-    if (!file->local_ || !file->local_->is_downloading_completed_) {
-        file = co_await telegram.sendQueryWithResult(
-            ITelegramClient::toPtr(td::td_api::downloadFile(file->id_, 16, 0, 0, true)));
+AFuture<APath> llmui::fetchMedia(ITelegramClient& telegram, const td::td_api::object_ptr<td::td_api::file>& file) {
+    if (!file) {
+        throw AException("Telegram media file is missing");
     }
-    AUI_ASSERT(file->local_ != nullptr);
-    AUI_ASSERT(!file->local_->path_.empty());
-    co_return file->local_->path_;
+    if (file->local_ && file->local_->is_downloading_completed_ && !file->local_->path_.empty()) {
+        co_return file->local_->path_;
+    }
+    // TDLib can replace the entire message or chat photo while the download is pending.
+    // Read the id before suspending and never write back through the borrowed file slot.
+    const auto id = file->id_;
+    auto downloaded = co_await telegram.sendQueryWithResult(
+        ITelegramClient::toPtr(td::td_api::downloadFile(id, 16, 0, 0, true)));
+    if (!downloaded || !downloaded->local_ || !downloaded->local_->is_downloading_completed_ ||
+        downloaded->local_->path_.empty()) {
+        throw AException("Telegram media download did not return a local file");
+    }
+    co_return downloaded->local_->path_;
 }
 
 [[nodiscard]]

@@ -28,7 +28,7 @@ AFuture<AString> formatChatHistoryMessage(
     AStringView xmlTag = "message");
 
 [[nodiscard]]
-AFuture<APath> fetchMedia(ITelegramClient& telegram, td::td_api::object_ptr<td::td_api::file>& file);
+AFuture<APath> fetchMedia(ITelegramClient& telegram, const td::td_api::object_ptr<td::td_api::file>& file);
 
 [[nodiscard]]
 AString formatLinkPreview(const td::td_api::linkPreview& preview);
