@@ -27,6 +27,14 @@ public:
 
     AFuture<> ready;
 
+    void confirmPendingMessage(int64_t chatId, int64_t temporaryId, int64_t finalId) {
+        auto entry = mMessageCache.at(chatId).at(temporaryId);
+        mMessageCache[chatId][finalId] = entry;
+        entry->tg.id_ = finalId;
+        entry->tg.chat_id_ = chatId;
+        entry->populated.supplyValue();
+    }
+
     TelegramMock() {
         ready.supplyValue();
         ON_CALL(*this, waitForConnection).WillByDefault([this]() -> const AFuture<>& {
@@ -166,6 +174,44 @@ TEST(CrashReporterDeathTest, ReportsFirstSignalWithoutRunningShutdownHandlers) {
     }, testing::ExitedWithCode(128 + SIGSEGV), "kuni SIGSEGV pc=0x[0-9a-f]+ offset=0x[0-9a-f]+ fault=0x[0-9a-f]+");
 }
 #endif
+
+TEST(TelegramMessageCache, ConfirmationBeforeLateLookupErrorResumesWaitersOnce) {
+    TelegramMock telegram;
+    AFuture<ITelegramClient::Object> pending;
+    EXPECT_CALL(telegram, sendQuery(testing::_)).WillOnce(testing::Return(pending));
+    auto first = telegram.getMessage(12, -42);
+    auto second = telegram.getMessage(12, -42);
+    telegram.confirmPendingMessage(12, -42, 101);
+    ASSERT_EQ(util::await_synchronously(first)->id_, 101);
+    ASSERT_EQ(util::await_synchronously(second)->id_, 101);
+    pending.supplyValue(td::td_api::make_object<td::td_api::error>(404, "Message not found"));
+    AThread::processMessages();
+    EXPECT_EQ(util::await_synchronously(telegram.getMessage(12, -42))->id_, 101);
+    EXPECT_EQ(util::await_synchronously(telegram.getMessage(12, 101))->id_, 101);
+}
+
+TEST(TelegramMessageCache, LateTemporaryMessageCannotOverwriteConfirmedId) {
+    TelegramMock telegram;
+    AFuture<ITelegramClient::Object> pending;
+    EXPECT_CALL(telegram, sendQuery(testing::_)).WillOnce(testing::Return(pending));
+    auto first = telegram.getMessage(12, -42);
+    pending.supplyValue(makeMessage(-42, 123456, "Pending"));
+    telegram.confirmPendingMessage(12, -42, 101);
+    EXPECT_EQ(util::await_synchronously(first)->id_, 101);
+    EXPECT_EQ(util::await_synchronously(telegram.getMessage(12, 101))->id_, 101);
+}
+
+TEST(TelegramMessageCache, OrdinaryLookupErrorReachesBothWaiters) {
+    TelegramMock telegram;
+    AFuture<ITelegramClient::Object> pending;
+    EXPECT_CALL(telegram, sendQuery(testing::_)).WillOnce(testing::Return(pending));
+    auto first = telegram.getMessage(12, -42);
+    auto second = telegram.getMessage(12, -42);
+    pending.supplyValue(td::td_api::make_object<td::td_api::error>(404, "Message not found"));
+    AThread::processMessages();
+    EXPECT_TRUE(first.hasException());
+    EXPECT_TRUE(second.hasException());
+}
 
 TEST(SendTelegramMessageTest, HistoryCanChangeDuringEmbedding) {
     auto telegram = _new<TelegramMock>();

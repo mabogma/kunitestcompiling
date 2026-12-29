@@ -1,5 +1,24 @@
 #include "ITelegramClient.h"
 
+// Both TDLib updates and query completions run on the client thread. An
+// outgoing message may already be confirmed when its temporary id expires.
+// Never publish a second result (including an error) to the same waiters.
+template<typename TgObject, typename Query>
+static AFuture<> loadCacheEntry(
+    ITelegramClient& telegram, _<ITelegramClient::Cached<TgObject>> entry, Query query) {
+    try {
+        auto result = co_await telegram.sendQueryWithResult(std::invoke(std::move(query)));
+        if (!entry->populated.hasResult()) {
+            entry->tg = std::move(*result);
+            entry->populated.supplyValue();
+        }
+    } catch (...) {
+        if (!entry->populated.hasResult()) {
+            entry->populated.supplyException(std::current_exception());
+        }
+    }
+}
+
 template<typename TgObject = td::td_api::chat>
 static AFuture<_<TgObject>> genericCacheImpl(
     ITelegramClient& telegram,
@@ -7,17 +26,15 @@ static AFuture<_<TgObject>> genericCacheImpl(
     int64_t id,
     aui::factory<td::td_api::object_ptr<td::td_api::Function>> auto queryFunction) {
     if (auto v = cache.contains(id)) {
-        co_await v->second->populated;
-        co_return AUI_PTR_ALIAS(v->second, tg);
+        auto entry = v->second;
+        co_await entry->populated;
+        co_return AUI_PTR_ALIAS(entry, tg);
     }
     auto dst = _new<ITelegramClient::Cached<TgObject>>();
     cache[id] = dst;
-    dst->populated = [queryFunction = std::move(queryFunction)](ITelegramClient& telegram, ITelegramClient::Cached<TgObject>& dst, int64_t id) -> AFuture<> {
-        auto result = co_await telegram.sendQueryWithResult(std::invoke(std::move(queryFunction)));
-        dst.tg = std::move(*result);
-        co_return;
-    }(telegram, *dst, id);
-
+    // Keep the loader alive until either producer resolves the shared signal.
+    // Its coroutine promise must be independent of that signal.
+    auto loader = loadCacheEntry(telegram, dst, std::move(queryFunction));
     co_await dst->populated;
 
     co_return AUI_PTR_ALIAS(dst, tg);
